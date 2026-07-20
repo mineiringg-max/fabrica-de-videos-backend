@@ -24,6 +24,7 @@ class Job(Base):
     __tablename__ = "jobs"
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, index=True, nullable=False)
+    lote_id = Column(String, index=True, nullable=True)
     status = Column(String, default="pendente")  # pendente, processando, concluido, erro
     narracao_texto = Column(Text, nullable=True)
     overlay_path = Column(String, nullable=True)

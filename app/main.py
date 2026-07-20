@@ -4,6 +4,7 @@ API principal — login, cadastro e geração de vídeos em lote.
 import os
 import shutil
 import threading
+import uuid
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -95,7 +96,8 @@ def login(dados: LoginInput, db: Session = Depends(get_db)):
 # ============================================================
 
 def executar_job_em_background(job_id: int, texto: str, overlay_path: Path,
-                                 clipe_path: Path, resolucao: str):
+                                 clipe_path: Path, resolucao: str,
+                                 modo_enquadramento: str, usar_legenda: bool, motor_voz: str):
     """Roda o pipeline pesado numa thread separada, sem travar a API."""
     from app.database import SessionLocal
     db = SessionLocal()
@@ -108,7 +110,8 @@ def executar_job_em_background(job_id: int, texto: str, overlay_path: Path,
         saida_final = STORAGE_DIR / f"job_{job_id}_final.mp4"
 
         ok, erro = processar_job_completo(texto, overlay_path, clipe_path,
-                                           pasta_trabalho, saida_final, resolucao)
+                                           pasta_trabalho, saida_final, resolucao,
+                                           modo_enquadramento, usar_legenda, motor_voz)
 
         job = db.query(Job).filter(Job.id == job_id).first()
         if ok:
@@ -122,17 +125,77 @@ def executar_job_em_background(job_id: int, texto: str, overlay_path: Path,
         db.close()
 
 
+@app.post("/jobs/lote")
+def criar_lote(
+    texto_narracao: str = Form(...),
+    overlay: UploadFile = File(...),
+    clipes: list[UploadFile] = File(...),
+    resolucao: str = Form("1080x1920"),
+    modo_enquadramento: str = Form("cortar"),
+    usar_legenda: bool = Form(True),
+    motor_voz: str = Form("auto"),
+    user: User = Depends(usuario_atual),
+    db: Session = Depends(get_db),
+):
+    """Cria um job por clipe enviado, todos usando o mesmo template/texto/config."""
+    lote_id = str(uuid.uuid4())[:8]
+
+    pasta_overlay = STORAGE_DIR / f"lote_overlay_{user.id}_{lote_id}"
+    pasta_overlay.mkdir(exist_ok=True)
+    overlay_path = pasta_overlay / f"overlay_{overlay.filename}"
+    with open(overlay_path, "wb") as f:
+        shutil.copyfileobj(overlay.file, f)
+
+    job_ids = []
+    for clipe in clipes:
+        novo_job = Job(
+            user_id=user.id,
+            lote_id=lote_id,
+            status="pendente",
+            narracao_texto=texto_narracao,
+            clip_source=clipe.filename,
+        )
+        db.add(novo_job)
+        db.commit()
+        db.refresh(novo_job)
+
+        pasta_uploads = STORAGE_DIR / f"job_{novo_job.id}_uploads"
+        pasta_uploads.mkdir(exist_ok=True)
+
+        clipe_path = pasta_uploads / f"clipe_{clipe.filename}"
+        with open(clipe_path, "wb") as f:
+            shutil.copyfileobj(clipe.file, f)
+
+        novo_job.overlay_path = str(overlay_path)
+        db.commit()
+
+        thread = threading.Thread(
+            target=executar_job_em_background,
+            args=(novo_job.id, texto_narracao, overlay_path, clipe_path, resolucao,
+                  modo_enquadramento, usar_legenda, motor_voz),
+            daemon=True,
+        )
+        thread.start()
+        job_ids.append(novo_job.id)
+
+    return {"job_ids": job_ids, "lote_id": lote_id, "total": len(job_ids)}
+
+
 @app.post("/jobs")
 def criar_job(
     texto_narracao: str = Form(...),
     overlay: UploadFile = File(...),
     clipe: UploadFile = File(...),
     resolucao: str = Form("1080x1920"),
+    modo_enquadramento: str = Form("cortar"),
+    usar_legenda: bool = Form(True),
+    motor_voz: str = Form("auto"),
     user: User = Depends(usuario_atual),
     db: Session = Depends(get_db),
 ):
     novo_job = Job(
         user_id=user.id,
+        lote_id=None,
         status="pendente",
         narracao_texto=texto_narracao,
         clip_source=clipe.filename,
@@ -159,7 +222,8 @@ def criar_job(
     # Dispara o processamento em segundo plano (não bloqueia a resposta)
     thread = threading.Thread(
         target=executar_job_em_background,
-        args=(novo_job.id, texto_narracao, overlay_path, clipe_path, resolucao),
+        args=(novo_job.id, texto_narracao, overlay_path, clipe_path, resolucao,
+              modo_enquadramento, usar_legenda, motor_voz),
         daemon=True,
     )
     thread.start()
@@ -173,8 +237,10 @@ def listar_jobs(user: User = Depends(usuario_atual), db: Session = Depends(get_d
     return [
         {
             "id": j.id,
+            "lote_id": j.lote_id,
             "status": j.status,
             "narracao_texto": j.narracao_texto,
+            "clip_source": j.clip_source,
             "output_path": f"/arquivos/{j.output_path}" if j.output_path else None,
             "erro_msg": j.erro_msg,
             "created_at": j.created_at.isoformat(),
