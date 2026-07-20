@@ -234,7 +234,8 @@ def uso_do_usuario(user: User = Depends(usuario_atual), db: Session = Depends(ge
 def executar_job_em_background(job_id: int, texto: str, overlay_path: Path,
                                  clipe_path: Path, resolucao: str,
                                  modo_enquadramento: str, usar_legenda: bool, motor_voz: str,
-                                 genero_voz: str = "masculina"):
+                                 genero_voz: str = "masculina",
+                                 pos_x: float = 0.0, pos_y: float = 0.0, pos_w: float = 1.0, pos_h: float = 1.0):
     """Roda o pipeline pesado numa thread separada, sem travar a API."""
     from app.database import SessionLocal
     db = SessionLocal()
@@ -247,19 +248,21 @@ def executar_job_em_background(job_id: int, texto: str, overlay_path: Path,
         saida_final = STORAGE_DIR / f"job_{job_id}_final.mp4"
 
         try:
-            ok, erro = processar_job_completo(texto, overlay_path, clipe_path,
+            ok, erro, motor_usado = processar_job_completo(texto, overlay_path, clipe_path,
                                                pasta_trabalho, saida_final, resolucao,
-                                               modo_enquadramento, usar_legenda, motor_voz, genero_voz)
+                                               modo_enquadramento, usar_legenda, motor_voz, genero_voz,
+                                               pos_x, pos_y, pos_w, pos_h)
         except Exception as e:
             # Garante que QUALQUER falha (não só erro de ffmpeg) marca o job
             # como erro — sem isso, uma exceção deixaria o job preso em
             # "processando" pra sempre, impossibilitando o retry.
-            ok, erro = False, f"Exceção durante o processamento: {e}"
+            ok, erro, motor_usado = False, f"Exceção durante o processamento: {e}", None
 
         job = db.query(Job).filter(Job.id == job_id).first()
         if ok:
             job.status = "concluido"
             job.output_path = f"job_{job_id}_final.mp4"
+            job.motor_voz_usado = motor_usado
         else:
             job.status = "erro"
             job.erro_msg = str(erro)[-4000:]
@@ -279,6 +282,10 @@ def criar_lote(
     usar_legenda: bool = Form(True),
     motor_voz: str = Form("auto"),
     genero_voz: str = Form("masculina"),
+    pos_x: float = Form(0.0),
+    pos_y: float = Form(0.0),
+    pos_w: float = Form(1.0),
+    pos_h: float = Form(1.0),
     user: User = Depends(usuario_atual),
     db: Session = Depends(get_db),
 ):
@@ -334,7 +341,7 @@ def criar_lote(
         thread = threading.Thread(
             target=executar_job_em_background,
             args=(novo_job.id, texto_narracao, overlay_path, clipe_path, resolucao,
-                  modo_enquadramento, usar_legenda, motor_voz, genero_voz),
+                  modo_enquadramento, usar_legenda, motor_voz, genero_voz, pos_x, pos_y, pos_w, pos_h),
             daemon=True,
         )
         thread.start()
@@ -354,6 +361,10 @@ def criar_job(
     usar_legenda: bool = Form(True),
     motor_voz: str = Form("auto"),
     genero_voz: str = Form("masculina"),
+    pos_x: float = Form(0.0),
+    pos_y: float = Form(0.0),
+    pos_w: float = Form(1.0),
+    pos_h: float = Form(1.0),
     user: User = Depends(usuario_atual),
     db: Session = Depends(get_db),
 ):
@@ -402,7 +413,7 @@ def criar_job(
     thread = threading.Thread(
         target=executar_job_em_background,
         args=(novo_job.id, texto_narracao, overlay_path, clipe_path, resolucao,
-              modo_enquadramento, usar_legenda, motor_voz, genero_voz),
+              modo_enquadramento, usar_legenda, motor_voz, genero_voz, pos_x, pos_y, pos_w, pos_h),
         daemon=True,
     )
     thread.start()
@@ -421,6 +432,7 @@ def listar_jobs(user: User = Depends(usuario_atual), db: Session = Depends(get_d
             "narracao_texto": j.narracao_texto,
             "clip_source": j.clip_source,
             "output_path": f"/jobs/{j.id}/download" if j.output_path else None,
+            "motor_voz_usado": j.motor_voz_usado,
             "erro_msg": j.erro_msg,
             "created_at": j.created_at.isoformat(),
         }

@@ -42,10 +42,12 @@ def gerar_narracao_elevenlabs(texto: str, saida_mp3: Path, genero: str = "mascul
             f.write(resp.read())
 
 
-def gerar_narracao(texto: str, pasta_trabalho: Path, motor: str = "auto", genero: str = "masculina") -> Path:
+def gerar_narracao(texto: str, pasta_trabalho: Path, motor: str = "auto", genero: str = "masculina") -> tuple[Path, str]:
     """
     Roteia pro motor de voz. 'auto' usa ElevenLabs se estiver configurada
     pro gênero pedido, senão cai pro offline automaticamente.
+    Retorna (caminho_do_audio, motor_realmente_usado) — importante pra
+    diagnosticar quando a voz sai errada sem precisar adivinhar.
     """
     voice_id_disponivel = ELEVENLABS_VOICE_ID_FEM if genero == "feminina" else ELEVENLABS_VOICE_ID_MASC
     usar_elevenlabs = motor == "elevenlabs" or (motor == "auto" and ELEVENLABS_API_KEY and voice_id_disponivel)
@@ -54,13 +56,15 @@ def gerar_narracao(texto: str, pasta_trabalho: Path, motor: str = "auto", genero
         saida = pasta_trabalho / "narracao.mp3"
         try:
             gerar_narracao_elevenlabs(texto, saida, genero)
-            return saida
-        except Exception:
-            pass  # cai pro offline se a API falhar por qualquer motivo
+            return saida, "elevenlabs"
+        except Exception as e:
+            # Não escondemos mais isso — grava o motivo real da falha
+            motivo_arquivo = pasta_trabalho / "motivo_fallback_voz.txt"
+            motivo_arquivo.write_text(f"ElevenLabs falhou, caiu pro offline. Motivo: {e}")
 
     saida = pasta_trabalho / "narracao.wav"
     gerar_narracao_offline(texto, saida, genero)
-    return saida
+    return saida, "offline (fallback)" if usar_elevenlabs else "offline"
 
 
 def duracao_arquivo(caminho: Path) -> float:
@@ -73,39 +77,34 @@ def duracao_arquivo(caminho: Path) -> float:
     return float(result.stdout.strip())
 
 
-def montar_filtro_enquadramento(largura: str, altura: str, modo: str = "cortar") -> str:
+def montar_filtro_enquadramento(largura_caixa: int, altura_caixa: int, modo: str = "cortar") -> str:
     """
-    Monta o trecho do filtro ffmpeg que resolve como o clipe (que pode ter
-    qualquer proporção) se encaixa no formato vertical 1080x1920.
-
-    Modos:
-    - cortar: preenche a tela inteira, cortando as bordas que sobrarem (padrão)
-    - blur: mostra o clipe inteiro, sem cortar, com o fundo desfocado preenchendo as sobras
-    - preto: mostra o clipe inteiro sobre barras pretas
-    - branco: mostra o clipe inteiro sobre barras brancas
+    Monta o trecho do filtro ffmpeg que resolve como o clipe se encaixa
+    numa caixa de tamanho largura_caixa x altura_caixa (pode ser a tela
+    inteira, ou uma área menor definida pelo usuário no editor de posição).
     """
     if modo == "blur":
         return (
             f"[0:v]split=2[bg_src][fg_src];"
-            f"[bg_src]scale={largura}:{altura}:force_original_aspect_ratio=increase,"
-            f"crop={largura}:{altura},gblur=sigma=20[bg];"
-            f"[fg_src]scale={largura}:{altura}:force_original_aspect_ratio=decrease[fg];"
-            f"[bg][fg]overlay=(W-w)/2:(H-h)/2[bg]"
+            f"[bg_src]scale={largura_caixa}:{altura_caixa}:force_original_aspect_ratio=increase,"
+            f"crop={largura_caixa}:{altura_caixa},gblur=sigma=20[bg];"
+            f"[fg_src]scale={largura_caixa}:{altura_caixa}:force_original_aspect_ratio=decrease[fg];"
+            f"[bg][fg]overlay=(W-w)/2:(H-h)/2[caixa]"
         )
     elif modo == "preto":
         return (
-            f"[0:v]scale={largura}:{altura}:force_original_aspect_ratio=decrease,"
-            f"pad={largura}:{altura}:(ow-iw)/2:(oh-ih)/2:color=black[bg]"
+            f"[0:v]scale={largura_caixa}:{altura_caixa}:force_original_aspect_ratio=decrease,"
+            f"pad={largura_caixa}:{altura_caixa}:(ow-iw)/2:(oh-ih)/2:color=black[caixa]"
         )
     elif modo == "branco":
         return (
-            f"[0:v]scale={largura}:{altura}:force_original_aspect_ratio=decrease,"
-            f"pad={largura}:{altura}:(ow-iw)/2:(oh-ih)/2:color=white[bg]"
+            f"[0:v]scale={largura_caixa}:{altura_caixa}:force_original_aspect_ratio=decrease,"
+            f"pad={largura_caixa}:{altura_caixa}:(ow-iw)/2:(oh-ih)/2:color=white[caixa]"
         )
     else:  # cortar (padrão)
         return (
-            f"[0:v]scale={largura}:{altura}:force_original_aspect_ratio=increase,"
-            f"crop={largura}:{altura}[bg]"
+            f"[0:v]scale={largura_caixa}:{altura_caixa}:force_original_aspect_ratio=increase,"
+            f"crop={largura_caixa}:{altura_caixa}[caixa]"
         )
 
 
@@ -178,35 +177,53 @@ FONTE_LEGENDA = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 def compor_video_final(clipe_path: Path, overlay_path: Path, audio_path: Path,
                         legenda_srt: Path, saida_path: Path, resolucao="1080x1920",
-                        modo_enquadramento="cortar", usar_legenda=True):
-    """Junta clipe + overlay + narração + legenda (opcional) no vídeo final."""
-    largura, altura = resolucao.split("x")
+                        modo_enquadramento="cortar", usar_legenda=True,
+                        pos_x=0.0, pos_y=0.0, pos_w=1.0, pos_h=1.0):
+    """
+    Junta clipe + overlay + narração + legenda (opcional) no vídeo final.
+
+    pos_x, pos_y, pos_w, pos_h: definem a caixa onde o vídeo aparece dentro
+    do canvas final, como frações de 0 a 1 (padrão = tela inteira, 0,0,1,1).
+    Isso permite que o vídeo ocupe só uma parte do template — por exemplo,
+    uma moldura de celular desenhada no Canva — em vez de sempre tela cheia.
+    """
+    largura, altura = int(resolucao.split("x")[0]), int(resolucao.split("x")[1])
     dur_audio = duracao_arquivo(audio_path)
     dur_clipe = duracao_arquivo(clipe_path)
 
-    filtro_bg = montar_filtro_enquadramento(largura, altura, modo_enquadramento)
+    caixa_x = round(pos_x * largura)
+    caixa_y = round(pos_y * altura)
+    caixa_w = round(pos_w * largura)
+    caixa_h = round(pos_h * altura)
+    # Garante números pares (exigência do codec de vídeo)
+    caixa_w -= caixa_w % 2
+    caixa_h -= caixa_h % 2
 
-    # Referenciar a fonte pelo arquivo direto evita a varredura lenta do
-    # fontconfig no sistema inteiro toda vez que o vídeo é gerado.
+    filtro_caixa = montar_filtro_enquadramento(caixa_w, caixa_h, modo_enquadramento)
+
     estilo_legenda = (
         f"FontName=DejaVu Sans,FontSize=14,Bold=1,PrimaryColour=&H00FFFFFF,"
         f"OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,"
         f"Alignment=2,MarginV=120"
     )
 
+    # 1) redimensiona/recorta o clipe pro tamanho da caixa
+    # 2) cria um canvas do tamanho final e posiciona a caixa no lugar certo
+    # 3) sobrepõe o template (overlay) por cima de tudo
+    # 4) queima a legenda (se ligada) por cima do resultado
+    filtro = (
+        f"{filtro_caixa};"
+        f"color=c=black:s={largura}x{altura}[fundo];"
+        f"[fundo][caixa]overlay={caixa_x}:{caixa_y}[posicionado];"
+        f"[posicionado][1:v]overlay=0:0[ov]"
+    )
+
     if usar_legenda:
         srt_escapado = str(legenda_srt).replace(":", "\\:").replace("'", "\\'")
-        filtro = (
-            f"{filtro_bg};"
-            f"[bg][1:v]overlay=0:0[ov];"
-            f"[ov]subtitles='{srt_escapado}':fontsdir=/usr/share/fonts/truetype/dejavu:force_style='{estilo_legenda}'[v]"
-        )
+        filtro += f";[ov]subtitles='{srt_escapado}':fontsdir=/usr/share/fonts/truetype/dejavu:force_style='{estilo_legenda}'[v]"
     else:
-        filtro = f"{filtro_bg};[bg][1:v]overlay=0:0[v]"
+        filtro += ";[ov]copy[v]"
 
-    # Só loopa o clipe se ele for de fato menor que a narração — evita
-    # abrir o vídeo em modo "loop infinito" quando não é necessário,
-    # o que acelera a inicialização do ffmpeg.
     cmd = ["ffmpeg", "-y"]
     if dur_clipe < dur_audio:
         repeticoes = int(dur_audio // dur_clipe) + 1
@@ -234,11 +251,11 @@ def compor_video_final(clipe_path: Path, overlay_path: Path, audio_path: Path,
 def processar_job_completo(texto_narracao: str, overlay_path: Path, clipe_path: Path,
                             pasta_trabalho: Path, saida_final: Path, resolucao="1080x1920",
                             modo_enquadramento="cortar", usar_legenda=True, motor_voz="auto",
-                            genero_voz="masculina"):
+                            genero_voz="masculina", pos_x=0.0, pos_y=0.0, pos_w=1.0, pos_h=1.0):
     """Pipeline completo: narração -> timestamps -> legenda -> composição final."""
     pasta_trabalho.mkdir(parents=True, exist_ok=True)
 
-    audio_path = gerar_narracao(texto_narracao, pasta_trabalho, motor_voz, genero_voz)
+    audio_path, motor_usado = gerar_narracao(texto_narracao, pasta_trabalho, motor_voz, genero_voz)
     duracao = duracao_arquivo(audio_path)
 
     srt_path = pasta_trabalho / "legenda.srt"
@@ -248,5 +265,6 @@ def processar_job_completo(texto_narracao: str, overlay_path: Path, clipe_path: 
         gerar_arquivo_srt(blocos, srt_path)
 
     ok, erro = compor_video_final(clipe_path, overlay_path, audio_path, srt_path,
-                                   saida_final, resolucao, modo_enquadramento, usar_legenda)
-    return ok, erro
+                                   saida_final, resolucao, modo_enquadramento, usar_legenda,
+                                   pos_x, pos_y, pos_w, pos_h)
+    return ok, erro, motor_usado

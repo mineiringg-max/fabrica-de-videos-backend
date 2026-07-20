@@ -45,6 +45,7 @@ class Job(Base):
     modo_enquadramento = Column(String, default="cortar")
     usar_legenda = Column(String, default="true")  # guardado como texto simples
     motor_voz = Column(String, default="auto")
+    motor_voz_usado = Column(String, nullable=True)  # o que realmente rodou (pode diferir do pedido, ex: fallback)
     genero_voz = Column(String, default="masculina")
     output_path = Column(String, nullable=True)
     erro_msg = Column(Text, nullable=True)
