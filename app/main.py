@@ -116,7 +116,7 @@ def executar_job_em_background(job_id: int, texto: str, overlay_path: Path,
             job.output_path = f"job_{job_id}_final.mp4"
         else:
             job.status = "erro"
-            job.erro_msg = str(erro)[-1000:]
+            job.erro_msg = str(erro)[-4000:]
         db.commit()
     finally:
         db.close()
