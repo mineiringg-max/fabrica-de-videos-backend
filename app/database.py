@@ -17,6 +17,17 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String, unique=True, index=True, nullable=False)
     hashed_password = Column(String, nullable=False)
+    videos_mes_atual = Column(Integer, default=0)
+    mes_referencia = Column(String, nullable=True)  # formato "2026-07", usado pra resetar a cota
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class Template(Base):
+    __tablename__ = "templates"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, index=True, nullable=False)
+    nome = Column(String, nullable=False)
+    caminho_arquivo = Column(String, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
@@ -28,7 +39,13 @@ class Job(Base):
     status = Column(String, default="pendente")  # pendente, processando, concluido, erro
     narracao_texto = Column(Text, nullable=True)
     overlay_path = Column(String, nullable=True)
-    clip_source = Column(Text, nullable=True)  # link ou nome de arquivo
+    clip_path = Column(String, nullable=True)  # caminho salvo do clipe original, usado no retry
+    clip_source = Column(Text, nullable=True)  # nome do arquivo original
+    resolucao = Column(String, default="1080x1920")
+    modo_enquadramento = Column(String, default="cortar")
+    usar_legenda = Column(String, default="true")  # guardado como texto simples
+    motor_voz = Column(String, default="auto")
+    genero_voz = Column(String, default="masculina")
     output_path = Column(String, nullable=True)
     erro_msg = Column(Text, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
