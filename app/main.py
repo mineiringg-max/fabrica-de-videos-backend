@@ -520,6 +520,21 @@ def baixar_lote_zip(lote_id: str, token: str, db: Session = Depends(get_db)):
     return FileResponse(tmp.name, media_type="application/zip", filename=f"lote_{lote_id}.zip")
 
 
+@app.get("/diagnostico/voz")
+def diagnostico_voz(user: User = Depends(usuario_atual)):
+    """
+    Confirma se o servidor está enxergando as variáveis da ElevenLabs,
+    sem expor os valores — só pra descartar erro de configuração.
+    """
+    from app.render_engine import ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID_MASC, ELEVENLABS_VOICE_ID_FEM
+    return {
+        "chave_configurada": bool(ELEVENLABS_API_KEY),
+        "voice_masculina_configurada": bool(ELEVENLABS_VOICE_ID_MASC),
+        "voice_feminina_configurada": bool(ELEVENLABS_VOICE_ID_FEM),
+        "tamanho_chave": len(ELEVENLABS_API_KEY) if ELEVENLABS_API_KEY else 0,
+    }
+
+
 @app.get("/")
 def raiz():
     return {"status": "ok", "servico": "Fábrica de Vídeos API"}
