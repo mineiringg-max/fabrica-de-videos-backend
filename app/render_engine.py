@@ -116,13 +116,15 @@ def compor_video_final(clipe_path: Path, overlay_path: Path, audio_path: Path,
         "-filter_complex", filtro,
         "-map", "[v]", "-map", "2:a",
         "-t", str(dur_audio),
-        "-c:v", "libx264", "-preset", "medium",
-        "-c:a", "aac", "-b:a", "192k",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+        "-threads", "1",
+        "-c:a", "aac", "-b:a", "128k",
         "-pix_fmt", "yuv420p",
         str(saida_path),
     ]
     result = subprocess.run(cmd, capture_output=True, text=True)
-    return result.returncode == 0, result.stderr
+    saida_erro = f"[return code: {result.returncode}]\n{result.stderr}"
+    return result.returncode == 0, saida_erro
 
 
 def processar_job_completo(texto_narracao: str, overlay_path: Path, clipe_path: Path,
