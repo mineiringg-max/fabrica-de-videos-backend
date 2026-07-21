@@ -12,6 +12,11 @@ from pathlib import Path
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
 ELEVENLABS_VOICE_ID_MASC = os.environ.get("ELEVENLABS_VOICE_ID_MASC", "") or os.environ.get("ELEVENLABS_VOICE_ID", "")
 ELEVENLABS_VOICE_ID_FEM = os.environ.get("ELEVENLABS_VOICE_ID_FEM", "")
+# ElevenLabs cobra por caractere gerado. Sem um teto, um texto muito longo
+# (de propósito ou não) consome créditos do plano pago sem controle nenhum
+# — importante numa revenda barata, onde a margem por vídeo é apertada.
+# Passando do limite, cai pro offline automaticamente (não quebra o job).
+ELEVENLABS_MAX_CARACTERES = int(os.environ.get("ELEVENLABS_MAX_CARACTERES", "600"))
 
 
 def gerar_narracao_offline(texto: str, saida_wav: Path, genero: str = "masculina"):
@@ -26,6 +31,11 @@ def gerar_narracao_elevenlabs(texto: str, saida_mp3: Path, genero: str = "mascul
     voice_id = ELEVENLABS_VOICE_ID_FEM if genero == "feminina" else ELEVENLABS_VOICE_ID_MASC
     if not ELEVENLABS_API_KEY or not voice_id:
         raise ValueError("ElevenLabs não configurada para esse gênero de voz")
+    if len(texto) > ELEVENLABS_MAX_CARACTERES:
+        raise ValueError(
+            f"Texto tem {len(texto)} caracteres, acima do limite de {ELEVENLABS_MAX_CARACTERES} "
+            f"configurado pra controlar custo da ElevenLabs (cobra por caractere)."
+        )
 
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
     payload = json.dumps({

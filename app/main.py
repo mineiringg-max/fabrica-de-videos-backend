@@ -27,6 +27,14 @@ STORAGE_DIR.mkdir(exist_ok=True)
 
 LIMITE_VIDEOS_MES = int(os.environ.get("LIMITE_VIDEOS_MES", "100"))
 
+# Limita quantos vídeos são renderizados (ffmpeg) AO MESMO TEMPO no servidor.
+# Sem isso, muitos clientes gerando lote junto podem derrubar um plano
+# barato do Railway (CPU/memória compartilhada). Jobs além do limite ficam
+# esperando a vez (aparecem como "pendente" até a renderização começar de
+# fato). Ajustável via variável de ambiente conforme o plano do servidor.
+MAX_RENDERS_SIMULTANEOS = int(os.environ.get("MAX_RENDERS_SIMULTANEOS", "2"))
+semaforo_renders = threading.Semaphore(MAX_RENDERS_SIMULTANEOS)
+
 app = FastAPI(title="Fábrica de Vídeos — API")
 
 app.add_middleware(
@@ -98,6 +106,22 @@ def verificar_e_reservar_cota(user: User, db: Session, quantidade: int):
 @app.on_event("startup")
 def startup():
     init_db()
+    # Se o servidor reiniciou (deploy, crash, restart do Railway) no meio
+    # de um processamento, o job ficava preso em "processando" pra sempre
+    # — e o retry só funciona pra status "erro". Aqui a gente destrava
+    # esses jobs órfãos, marcando como erro (retryable) com um motivo claro.
+    from app.database import SessionLocal
+    db = SessionLocal()
+    try:
+        presos = db.query(Job).filter(Job.status == "processando").all()
+        for j in presos:
+            j.status = "erro"
+            j.erro_msg = "Processamento interrompido por reinício do servidor. Clique em 'tentar de novo'."
+        if presos:
+            db.commit()
+            print(f"[STARTUP] {len(presos)} job(s) presos em 'processando' foram destravados", flush=True)
+    finally:
+        db.close()
 
 
 # ============================================================
@@ -240,33 +264,34 @@ def executar_job_em_background(job_id: int, texto: str, overlay_path: Path,
     from app.database import SessionLocal
     db = SessionLocal()
     try:
-        job = db.query(Job).filter(Job.id == job_id).first()
-        job.status = "processando"
-        db.commit()
+        with semaforo_renders:
+            job = db.query(Job).filter(Job.id == job_id).first()
+            job.status = "processando"
+            db.commit()
 
-        pasta_trabalho = STORAGE_DIR / f"job_{job_id}_work"
-        saida_final = STORAGE_DIR / f"job_{job_id}_final.mp4"
+            pasta_trabalho = STORAGE_DIR / f"job_{job_id}_work"
+            saida_final = STORAGE_DIR / f"job_{job_id}_final.mp4"
 
-        try:
-            ok, erro, motor_usado = processar_job_completo(texto, overlay_path, clipe_path,
-                                               pasta_trabalho, saida_final, resolucao,
-                                               modo_enquadramento, usar_legenda, motor_voz, genero_voz,
-                                               pos_x, pos_y, pos_w, pos_h)
-        except Exception as e:
-            # Garante que QUALQUER falha (não só erro de ffmpeg) marca o job
-            # como erro — sem isso, uma exceção deixaria o job preso em
-            # "processando" pra sempre, impossibilitando o retry.
-            ok, erro, motor_usado = False, f"Exceção durante o processamento: {e}", None
+            try:
+                ok, erro, motor_usado = processar_job_completo(texto, overlay_path, clipe_path,
+                                                   pasta_trabalho, saida_final, resolucao,
+                                                   modo_enquadramento, usar_legenda, motor_voz, genero_voz,
+                                                   pos_x, pos_y, pos_w, pos_h)
+            except Exception as e:
+                # Garante que QUALQUER falha (não só erro de ffmpeg) marca o job
+                # como erro — sem isso, uma exceção deixaria o job preso em
+                # "processando" pra sempre, impossibilitando o retry.
+                ok, erro, motor_usado = False, f"Exceção durante o processamento: {e}", None
 
-        job = db.query(Job).filter(Job.id == job_id).first()
-        if ok:
-            job.status = "concluido"
-            job.output_path = f"job_{job_id}_final.mp4"
-            job.motor_voz_usado = motor_usado
-        else:
-            job.status = "erro"
-            job.erro_msg = str(erro)[-4000:]
-        db.commit()
+            job = db.query(Job).filter(Job.id == job_id).first()
+            if ok:
+                job.status = "concluido"
+                job.output_path = f"job_{job_id}_final.mp4"
+                job.motor_voz_usado = motor_usado
+            else:
+                job.status = "erro"
+                job.erro_msg = str(erro)[-4000:]
+            db.commit()
     finally:
         db.close()
 
@@ -322,6 +347,10 @@ def criar_lote(
             usar_legenda="true" if usar_legenda else "false",
             motor_voz=motor_voz,
             genero_voz=genero_voz,
+            pos_x=pos_x,
+            pos_y=pos_y,
+            pos_w=pos_w,
+            pos_h=pos_h,
         )
         db.add(novo_job)
         db.commit()
@@ -384,6 +413,10 @@ def criar_job(
         usar_legenda="true" if usar_legenda else "false",
         motor_voz=motor_voz,
         genero_voz=genero_voz,
+        pos_x=pos_x,
+        pos_y=pos_y,
+        pos_w=pos_w,
+        pos_h=pos_h,
     )
     db.add(novo_job)
     db.commit()
@@ -491,7 +524,8 @@ def tentar_novamente(job_id: int, user: User = Depends(usuario_atual), db: Sessi
     thread = threading.Thread(
         target=executar_job_em_background,
         args=(job.id, job.narracao_texto, Path(job.overlay_path), Path(job.clip_path), job.resolucao,
-              job.modo_enquadramento, job.usar_legenda == "true", job.motor_voz, job.genero_voz),
+              job.modo_enquadramento, job.usar_legenda == "true", job.motor_voz, job.genero_voz,
+              job.pos_x, job.pos_y, job.pos_w, job.pos_h),
         daemon=True,
     )
     thread.start()
