@@ -6,6 +6,7 @@ import json
 import subprocess
 import re
 import urllib.request
+import urllib.error
 from pathlib import Path
 
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
@@ -37,9 +38,19 @@ def gerar_narracao_elevenlabs(texto: str, saida_mp3: Path, genero: str = "mascul
         url, data=payload, method="POST",
         headers={"xi-api-key": ELEVENLABS_API_KEY, "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        with open(saida_mp3, "wb") as f:
-            f.write(resp.read())
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            with open(saida_mp3, "wb") as f:
+                f.write(resp.read())
+    except urllib.error.HTTPError as e:
+        # O erro padrão (ex: "HTTP Error 401: Unauthorized") não mostra o motivo
+        # específico que a ElevenLabs manda no corpo da resposta (chave inválida,
+        # créditos esgotados, voice_id errado, etc.) — lemos o corpo pra saber exatamente.
+        try:
+            corpo = e.read().decode("utf-8", errors="replace")
+        except Exception:
+            corpo = "(não foi possível ler o corpo da resposta)"
+        raise RuntimeError(f"HTTP {e.code} da ElevenLabs — corpo: {corpo}") from e
 
 
 def gerar_narracao(texto: str, pasta_trabalho: Path, motor: str = "auto", genero: str = "masculina") -> tuple[Path, str]:
@@ -59,6 +70,10 @@ def gerar_narracao(texto: str, pasta_trabalho: Path, motor: str = "auto", genero
             return saida, "elevenlabs"
         except Exception as e:
             # Não escondemos mais isso — grava o motivo real da falha
+            # E também imprime no console, pra aparecer no log do Railway
+            # (o arquivo motivo_fallback_voz.txt fica só no disco do job,
+            # não é visível no painel do Railway).
+            print(f"[ELEVENLABS ERRO] falhou, caiu pro offline. Motivo: {e}", flush=True)
             motivo_arquivo = pasta_trabalho / "motivo_fallback_voz.txt"
             motivo_arquivo.write_text(f"ElevenLabs falhou, caiu pro offline. Motivo: {e}")
 
