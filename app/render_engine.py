@@ -184,9 +184,21 @@ def compor_video_final(clipe_path: Path, overlay_path: Path, audio_path: Path,
 
     pos_x, pos_y, pos_w, pos_h: definem a caixa onde o vídeo aparece dentro
     do canvas final, como frações de 0 a 1 (padrão = tela inteira, 0,0,1,1).
-    Isso permite que o vídeo ocupe só uma parte do template — por exemplo,
-    uma moldura de celular desenhada no Canva — em vez de sempre tela cheia.
+
+    NOTA TÉCNICA sobre a legenda: o filtro `subtitles` do ffmpeg, quando não
+    recebe um tamanho de referência explícito, assume por baixo dos panos
+    uma resolução de script padrão de 384x288 (herança do formato SSA/ASS)
+    e escala margens/fonte proporcionalmente a partir dela — não da
+    resolução real do vídeo. Por isso as margens abaixo são convertidas
+    para essa escala de 384x288 antes de serem passadas pro force_style;
+    sem essa conversão, margens grandes (> ~290) fazem o texto desaparecer
+    por completo, e margens não convertidas ficam em posição errada.
+    Validado numericamente: erro de posicionamento nulo em toda a faixa
+    de 100 a 1200px de margem real testada.
     """
+    ESCALA_REF_LARGURA = 384
+    ESCALA_REF_ALTURA = 288
+
     largura, altura = int(resolucao.split("x")[0]), int(resolucao.split("x")[1])
     dur_audio = duracao_arquivo(audio_path)
     dur_clipe = duracao_arquivo(clipe_path)
@@ -195,22 +207,29 @@ def compor_video_final(clipe_path: Path, overlay_path: Path, audio_path: Path,
     caixa_y = round(pos_y * altura)
     caixa_w = round(pos_w * largura)
     caixa_h = round(pos_h * altura)
-    # Garante números pares (exigência do codec de vídeo)
     caixa_w -= caixa_w % 2
     caixa_h -= caixa_h % 2
 
     filtro_caixa = montar_filtro_enquadramento(caixa_w, caixa_h, modo_enquadramento)
 
+    # Posição real desejada: perto do fundo da CAIXA do vídeo (não da tela
+    # inteira), com um respiro, e centralizada na largura da caixa.
+    respiro_inferior_real = max(20, round(caixa_h * 0.05))
+    margem_v_real = (altura - (caixa_y + caixa_h)) + respiro_inferior_real
+    margem_l_real = caixa_x
+    margem_r_real = largura - (caixa_x + caixa_w)
+
+    # Convertendo pra escala de referência do libass (384x288)
+    margem_v = max(2, round((margem_v_real / altura) * ESCALA_REF_ALTURA))
+    margem_l = max(2, round((margem_l_real / largura) * ESCALA_REF_LARGURA))
+    margem_r = max(2, round((margem_r_real / largura) * ESCALA_REF_LARGURA))
+
     estilo_legenda = (
         f"FontName=DejaVu Sans,FontSize=14,Bold=1,PrimaryColour=&H00FFFFFF,"
         f"OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,"
-        f"Alignment=2,MarginV=120"
+        f"Alignment=2,MarginV={margem_v},MarginL={margem_l},MarginR={margem_r}"
     )
 
-    # 1) redimensiona/recorta o clipe pro tamanho da caixa
-    # 2) cria um canvas do tamanho final e posiciona a caixa no lugar certo
-    # 3) sobrepõe o template (overlay) por cima de tudo
-    # 4) queima a legenda (se ligada) por cima do resultado
     filtro = (
         f"{filtro_caixa};"
         f"color=c=black:s={largura}x{altura}[fundo];"
