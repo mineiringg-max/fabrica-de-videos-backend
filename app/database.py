@@ -47,6 +47,7 @@ class Job(Base):
     motor_voz = Column(String, default="auto")
     motor_voz_usado = Column(String, nullable=True)  # o que realmente rodou (pode diferir do pedido, ex: fallback)
     genero_voz = Column(String, default="masculina")
+    legenda_social = Column(Text, nullable=True)  # legenda + hashtags sugeridas pra colar no post
     # Posição/enquadramento do vídeo dentro do template (frações de 0 a 1).
     # Sem isso salvo, um "tentar de novo" não tinha como saber a posição
     # original e sempre voltava pra tela cheia (0,0,1,1).
@@ -86,6 +87,7 @@ def _migrar_colunas_faltantes():
         "pos_y": "FLOAT DEFAULT 0.0",
         "pos_w": "FLOAT DEFAULT 1.0",
         "pos_h": "FLOAT DEFAULT 1.0",
+        "legenda_social": "TEXT",
     }
     with engine.connect() as conn:
         for nome, tipo_sql in colunas_esperadas.items():

@@ -172,7 +172,9 @@ def agrupar_em_blocos(timestamps, palavras_por_bloco=3):
     for i in range(0, len(timestamps), palavras_por_bloco):
         grupo = timestamps[i:i + palavras_por_bloco]
         blocos.append({
-            "texto": " ".join(w["palavra"] for w in grupo),
+            # CAIXA ALTA: padrão comum de legenda viral (mais impacto visual,
+            # "grita" mais na tela que texto normal).
+            "texto": " ".join(w["palavra"] for w in grupo).upper(),
             "inicio": grupo[0]["inicio"],
             "fim": grupo[-1]["fim"],
         })
@@ -198,6 +200,54 @@ def gerar_arquivo_srt(blocos, saida_srt: Path):
 
 
 FONTE_LEGENDA = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+# Palavras comuns (artigos, preposições, conectivos) ignoradas na extração
+# de palavras-chave pra hashtag — sem elas, toda hashtag ia virar "#de" "#que" etc.
+PALAVRAS_IGNORADAS_HASHTAG = {
+    "a", "o", "as", "os", "de", "da", "do", "das", "dos", "e", "é", "um", "uma",
+    "uns", "umas", "com", "por", "para", "pra", "que", "se", "no", "na", "nos",
+    "nas", "ao", "aos", "à", "às", "em", "como", "mais", "muito", "já", "não",
+    "sim", "também", "ou", "mas", "porque", "quando", "onde", "este", "esta",
+    "isso", "isto", "aquele", "aquela", "seu", "sua", "seus", "suas", "meu",
+    "minha", "meus", "minhas", "nosso", "nossa", "vamos", "vou", "tem", "ter",
+    "foi", "será", "são", "está", "estão", "the", "and", "for", "to", "of",
+}
+
+HASHTAGS_VIRAIS_GENERICAS = ["#fyp", "#viral", "#reels", "#shorts", "#paravoce", "#tiktokbrasil"]
+
+
+def sugerir_hashtags(texto: str, maximo: int = 8) -> list[str]:
+    """
+    Extrai palavras-chave do próprio texto da narração (ignorando artigos,
+    preposições e conectivos comuns) e monta uma sugestão de hashtags,
+    misturando termos específicos do vídeo com hashtags genéricas de
+    alcance (Reels/Shorts/TikTok). Extração por regras simples, sem
+    nenhuma chamada de API — não tem custo por vídeo.
+    """
+    palavras = re.findall(r"[A-Za-zÀ-ÿ0-9]+", texto.lower())
+    candidatas = []
+    vistas = set()
+    for p in palavras:
+        if len(p) < 4 or p in PALAVRAS_IGNORADAS_HASHTAG or p in vistas:
+            continue
+        vistas.add(p)
+        candidatas.append(p)
+
+    especificas = ["#" + p for p in candidatas]
+    genericas = [g for g in HASHTAGS_VIRAIS_GENERICAS if g not in especificas]
+    return (especificas + genericas)[:maximo]
+
+
+def gerar_legenda_social(texto: str) -> str:
+    """
+    Monta um texto pronto pra colar na descrição do post (Instagram/TikTok),
+    com o gancho do próprio texto da narração + hashtags sugeridas.
+    """
+    resumo = texto.strip()
+    if len(resumo) > 150:
+        resumo = resumo[:150].rsplit(" ", 1)[0] + "..."
+    hashtags = sugerir_hashtags(texto)
+    return resumo + "\n\n" + " ".join(hashtags)
 
 
 def compor_video_final(clipe_path: Path, overlay_path: Path, audio_path: Path,
@@ -249,9 +299,17 @@ def compor_video_final(clipe_path: Path, overlay_path: Path, audio_path: Path,
     margem_l = max(2, round((margem_l_real / largura) * ESCALA_REF_LARGURA))
     margem_r = max(2, round((margem_r_real / largura) * ESCALA_REF_LARGURA))
 
+    # Tamanho da fonte também é interpretado na escala de referência 384x288
+    # (mesmo motivo das margens acima) — por isso calculamos como uma
+    # PROPORÇÃO da altura real do vídeo, não um número fixo. Isso garante
+    # letra grande e legível em qualquer resolução, no padrão "legenda
+    # viral" (bem maior que legenda de TV tradicional).
+    PROPORCAO_FONTE = 0.085  # ~8.5% da altura do vídeo
+    tamanho_fonte = max(10, round(PROPORCAO_FONTE * ESCALA_REF_ALTURA))
+
     estilo_legenda = (
-        f"FontName=DejaVu Sans,FontSize=14,Bold=1,PrimaryColour=&H00FFFFFF,"
-        f"OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,"
+        f"FontName=DejaVu Sans,FontSize={tamanho_fonte},Bold=1,PrimaryColour=&H00FFFFFF,"
+        f"OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,"
         f"Alignment=2,MarginV={margem_v},MarginL={margem_l},MarginR={margem_r}"
     )
 
@@ -305,7 +363,7 @@ def processar_job_completo(texto_narracao: str, overlay_path: Path, clipe_path: 
     srt_path = pasta_trabalho / "legenda.srt"
     if usar_legenda:
         timestamps = gerar_timestamps_proporcionais(texto_narracao, duracao)
-        blocos = agrupar_em_blocos(timestamps, palavras_por_bloco=3)
+        blocos = agrupar_em_blocos(timestamps, palavras_por_bloco=2)
         gerar_arquivo_srt(blocos, srt_path)
 
     ok, erro = compor_video_final(clipe_path, overlay_path, audio_path, srt_path,
