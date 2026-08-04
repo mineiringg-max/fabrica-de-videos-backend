@@ -27,6 +27,11 @@ STORAGE_DIR.mkdir(exist_ok=True)
 
 LIMITE_VIDEOS_MES = int(os.environ.get("LIMITE_VIDEOS_MES", "100"))
 
+# Trava o cadastro: só quem souber essa chave consegue criar um login novo.
+# Sem ela configurada no Railway, o cadastro fica bloqueado por padrão —
+# assim ninguém entra "por acidente" caso você esqueça de configurar.
+CADASTRO_SECRET = os.environ.get("CADASTRO_SECRET", "")
+
 # Limita quantos vídeos são renderizados (ffmpeg) AO MESMO TEMPO no servidor.
 # Sem isso, muitos clientes gerando lote junto podem derrubar um plano
 # barato do Railway (CPU/memória compartilhada). Jobs além do limite ficam
@@ -131,6 +136,7 @@ def startup():
 class CadastroInput(BaseModel):
     email: str
     senha: str
+    chave_admin: str
 
 
 class LoginInput(BaseModel):
@@ -168,6 +174,11 @@ def usuario_atual_via_link(token: str, db: Session = Depends(get_db)) -> User:
 
 @app.post("/cadastro")
 def cadastro(dados: CadastroInput, db: Session = Depends(get_db)):
+    # Cadastro fechado: só passa quem souber a chave secreta configurada
+    # no Railway (CADASTRO_SECRET). Se a variável não estiver configurada,
+    # bloqueia por padrão — evita cadastro aberto por esquecimento.
+    if not CADASTRO_SECRET or dados.chave_admin != CADASTRO_SECRET:
+        raise HTTPException(status_code=403, detail="Cadastro não autorizado")
     if len(dados.senha) < 6:
         raise HTTPException(status_code=400, detail="A senha precisa ter no mínimo 6 caracteres")
     existe = db.query(User).filter(User.email == dados.email).first()
