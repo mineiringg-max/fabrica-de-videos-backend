@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from app.database import init_db, get_db, User, Job, Template
 from app.auth import hash_senha, verificar_senha, criar_token, decodificar_token
-from app.render_engine import processar_job_completo
+from app.render_engine import processar_job_completo, gerar_legenda_social
 
 STORAGE_DIR = Path(__file__).parent.parent / "storage"
 STORAGE_DIR.mkdir(exist_ok=True)
@@ -362,6 +362,7 @@ def criar_lote(
             pos_y=pos_y,
             pos_w=pos_w,
             pos_h=pos_h,
+            legenda_social=gerar_legenda_social(texto_narracao),
         )
         db.add(novo_job)
         db.commit()
@@ -428,6 +429,7 @@ def criar_job(
         pos_y=pos_y,
         pos_w=pos_w,
         pos_h=pos_h,
+        legenda_social=gerar_legenda_social(texto_narracao),
     )
     db.add(novo_job)
     db.commit()
@@ -478,6 +480,7 @@ def listar_jobs(user: User = Depends(usuario_atual), db: Session = Depends(get_d
             "output_path": f"/jobs/{j.id}/download" if j.output_path else None,
             "motor_voz_usado": j.motor_voz_usado,
             "erro_msg": j.erro_msg,
+            "legenda_social": j.legenda_social,
             "created_at": j.created_at.isoformat(),
         }
         for j in jobs
